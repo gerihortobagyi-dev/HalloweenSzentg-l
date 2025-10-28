@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Halloween Térkép — Szentgál</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+<style>
+  :root {
+    --bg: #0b0b0b;
+    --panel: rgba(20,20,20,0.85);
+    --accent: #ff8c00;
+    --text: #fff;
+  }
+  html,body { height:100%; margin:0; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial; }
+  #map { height:100vh; width:100vw; }
+  .leaflet-top.leaflet-right { top: 72px; } /* move locate button down a bit */
+  .control-panel {
+    position: absolute;
+    left: 12px;
+    top: 12px;
+    background: var(--panel);
+    padding: 10px 12px;
+    border-radius: 10px;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.6);
+    z-index: 1000;
+    display:flex;
+    gap:8px;
+    align-items:center;
+  }
+  .control-panel h1 { margin:0; font-size:16px; color:var(--accent); }
+  .locate-btn {
+    background: transparent;
+    border: 1px solid rgba(255,255,255,0.08);
+    color:var(--text);
+    padding:6px 8px;
+    border-radius:6px;
+    font-size:14px;
+  }
+  a.small { color:#ddd; font-size:13px; text-decoration:underline; }
+  /* popup link style */
+  .popup-link {
+    display:inline-block;
+    margin-top:6px;
+    padding:6px 8px;
+    background:var(--accent);
+    color:#111;
+    border-radius:6px;
+    text-decoration:none;
+    font-weight:600;
+  }
+  /* small hint for permission */
+  .hint { font-size:12px; color:#bbb; margin-left:8px; }
+</style>
+</head>
+<body>
+
+<div class="control-panel" aria-hidden="false">
+  <h1>🎃 Halloween Térkép — Szentgál</h1>
+  <button id="locateBtn" class="locate-btn" title="Saját helyet mutat">📍 Saját hely</button>
+  <span id="status" class="hint">Engedély kérése a GPS-hez szükséges</span>
+</div>
+
+<div id="map" role="application" aria-label="Halloween térkép"></div>
+
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<script>
+/*
+  Teljesen nyilvános változat - nem igényel Google API kulcsot.
+  - GPS pozíció lekérése (HTML5 geolocation).
+  - Kattintás egy címre: popupban "Navigálás" gomb, ami megnyitja Google Maps-et (vagy böngészőben a Google Maps webet).
+  - Ha a felhasználó engedélyezte a GEO-t, az origin paraméterrel pontosan a felhasználótól adja az útvonalat.
+*/
+
+let map = L.map('map', { zoomControl:true }).setView([47.071, 17.931], 15);
+
+// sötét alap térkép, publikus (CartoDB DarkMatter)
+L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+  attribution: '&copy; OpenStreetMap & CartoDB',
+  maxZoom: 19
+}).addTo(map);
+
+// ikonok (emoji alapú divIcon, egyszerű és cross-platform)
+const pumpkinIcon = L.divIcon({
+  className: 'halloween-marker',
+  html: '<div style="font-size:24px;text-align:center;line-height:24px">🎃</div>',
+  iconSize: [28,28],
+  iconAnchor: [14,28]
+});
+const litIcon = L.divIcon({
+  className: 'halloween-marker-lit',
+  html: '<div style="font-size:22px;text-align:center;line-height:24px">🕯️</div>',
+  iconSize: [28,28],
+  iconAnchor: [14,28]
+});
+
+// Lista: csak utca + házszám + becsült koordináta + lit flag
+const houses = [
+  { address: "Táncsics utca 39/A", coords:[47.0720,17.9300], lit:true },
+  { address: "Jókai utca 33", coords:[47.0715,17.9320], lit:false },
+  { address: "Kossuth utca 9", coords:[47.0705,17.9315], lit:false },
+  { address: "Táncsics utca 4", coords:[47.0722,17.9290], lit:true },
+  { address: "Fő utca 139", coords:[47.0708,17.9340], lit:false },
+  { address: "Óvoda utca 10", coords:[47.0712,17.9305], lit:false },
+  { address: "József Attila utca 19", coords:[47.0703,17.9330], lit:false },
+  { address: "József Attila utca 38", coords:[47.0707,17.9332], lit:false },
+  { address: "Vásártér utca 9", coords:[47.0715,17.9325], lit:false },
+  { address: "Jókai utca 9", coords:[47.0716,17.9315], lit:false },
+  { address: "Vásártér utca 12", coords:[47.0718,17.9327], lit:false }
+];
+
+// változó a felhasználó pozíciójához
+let userPos = null;
+let userMarker = null;
+
+// hozzáadjuk a házakat, popup kattintásra navigáció linket kap
+const markers = [];
+houses.forEach(h=>{
+  const m = L.marker(h.coords, {icon: h.lit ? litIcon : pumpkinIcon}).addTo(map);
+  const popupContent = buildPopupContent(h);
+  m.bindPopup(popupContent);
+  m.on('popupopen', function(){
+    // ha a popup megnyílt, hozzárendelünk kattintást a "Navigate" gombhoz
+    const btn = document.getElementById('navBtn-' + sanitize(h.address));
+    if(btn){
+      btn.addEventListener('click', function(){
+        openNavigation(h.coords);
+      });
+    }
+  });
+  markers.push(m);
+});
+
+// Fit bounds: mutassa az összes marker környékét
+const group = L.featureGroup(markers);
+map.fitBounds(group.getBounds().pad(0.15));
+
+// helper: popup html (address + navigáció gomb)
+function buildPopupContent(h){
+  const id = 'navBtn-' + sanitize(h.address);
+  const litText = h.lit ? '<div style="margin-top:6px;font-style:italic;color:#ffdca0">Világítva!</div>' : '';
+  // a navigáció linket dinamikusan építjük a JSben (originként csak ha ismert userPos)
+  return `<div style="font-weight:700">${escapeHtml(h.address)}</div>
+          ${litText}
+          <div>
+            <a id="${id}" class="popup-link" href="javascript:void(0)">➡️ Navigálás</a>
+          </div>`;
+}
+
+// sanitize id
+function sanitize(s){ return s.replace(/\s+/g,'_').replace(/[^a-zA-Z0-9_\-]/g,''); }
+function escapeHtml(unsafe){
+  return unsafe.replace(/[&<"'>]/g,function(m){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]; });
+}
+
+// megnyitja a navigációt: ha userPos ismert, origin parammal nyitunk; ha nem, csak destination-t adunk
+function openNavigation(coords){
+  const dest = coords[0] + ',' + coords[1];
+  let url;
+  if(userPos){
+    url = `https://www.google.com/maps/dir/?api=1&origin=${userPos.lat},${userPos.lng}&destination=${dest}&travelmode=walking`;
+  } else {
+    // ha nincs user pozíció, megnyitjuk a google maps útvonaladási oldalt csak destination-nel:
+    url = `https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=walking`;
+  }
+  // mobilon ez általában felajánlja a Google Maps app használatát
+  window.open(url, '_blank');
+}
+
+// geolocation: lekérjük a pozíciót és jelöljük a térképen
+function locateUser(showMessage=true){
+  const statusEl = document.getElementById('status');
+  if(!navigator.geolocation){
+    if(statusEl && showMessage) statusEl.textContent = 'A böngésző nem támogatja a helymeghatározást.';
+    return;
+  }
+  if(statusEl && showMessage) statusEl.textContent = 'Pozíció lekérése…';
+  navigator.geolocation.getCurrentPosition(pos=>{
+    userPos = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+    if(userMarker){
+      userMarker.setLatLng(userPos);
+    } else {
+      userMarker = L.marker([userPos.lat,userPos.lng], {
+        icon: L.icon({ iconUrl: 'https://maps.google.com/mapfiles/ms/icons/blue-dot.png', iconSize:[25,41], iconAnchor:[12,41] })
+      }).addTo(map).bindPopup('Saját helyzeted');
+    }
+    if(statusEl) statusEl.textContent = 'Saját pozíció rögzítve';
+    // ha a user messze van, centerezhetjük rá
+    map.setView([userPos.lat,userPos.lng], 16);
+  }, err=>{
+    if(statusEl) statusEl.textContent = 'GPS engedély megtagadva vagy nem elérhető.';
+    console.warn('Geolocation error', err);
+  }, { enableHighAccuracy:true, maximumAge:0, timeout:10000 });
+}
+
+// bind locate button
+document.getElementById('locateBtn').addEventListener('click', function(){ locateUser(true); });
+
+// automatikus próbálkozás betöltés után (de ne legyen túl tolakodó)
+setTimeout(()=>{ locateUser(false); }, 800);
+
+// segéd: ha a felhasználó rákattint egy marker popupban a "Navigálás"-ra, openNavigation használja userPos-t (ha van)
+</script>
+</body>
+</html>
